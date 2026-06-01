@@ -289,7 +289,8 @@ fn decode_utf16le_from_bytes<'a>(
 
   #[cfg(target_endian = "little")]
   {
-    // Attempt a zero-copy cast to &[u16]
+    // Cast &[u8] to &[u16]; data is still copied into V8 heap
+    // by new_from_two_byte, so this is not truly zero-copy.
     // SAFETY: `u16` allows any internal bit combination and has
     // no invalid bit patterns. Reinterpreting an initialized
     // `u8` memory block as `u16` is completely safe.
@@ -300,27 +301,10 @@ fn decode_utf16le_from_bytes<'a>(
       v8::String::new_from_two_byte(scope, u16_slice, v8::NewStringType::Normal)
     } else {
       // Slow path: Unaligned memory (rare in V8, but must be handled).
-      // Use uninitialized memory to avoid Vec's memset(0) overhead.
-      let mut u16_data = Vec::<u16>::with_capacity(len / 2);
-
-      // SAFETY:
-      // 1. `u16_data` capacity is `len / 2` `u16` elements
-      //    (which perfectly equals `len` bytes).
-      // 2. Source and destination pointers point to differently
-      //    allocated memory regions (non-overlapping).
-      // 3. Copying `len` bytes will not exceed `buf` bounds.
-      // 4. Memory is fully initialized after the copy, making
-      //    `set_len(len / 2)` safe to call.
-      unsafe {
-        // Memcpy the data byte-by-byte into the newly allocated Vec memory.
-        std::ptr::copy_nonoverlapping(
-          buf.as_ptr(),
-          u16_data.as_mut_ptr() as *mut u8,
-          len,
-        );
-        // Manually set the length.
-        u16_data.set_len(len / 2);
-      }
+      let u16_data: Vec<u16> = buf
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
       v8::String::new_from_two_byte(scope, &u16_data, v8::NewStringType::Normal)
     }
   }
